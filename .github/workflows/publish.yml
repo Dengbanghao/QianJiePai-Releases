@@ -1,0 +1,53 @@
+name: Publish Windows game
+on:
+  push:
+    branches: ['build-*']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: player-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: startsWith(github.ref, 'refs/heads/build-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate both assets before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, pathlib, re, zipfile
+          meta = pathlib.Path("latest.txt").read_text()
+          assert re.fullmatch(r"\d{14} [a-f0-9]{40}\n[a-f0-9]{64}\n", meta)
+          version, sha, checksum = meta.split()
+          assert hashlib.file_digest(open("player.zip","rb"), "sha256").hexdigest() == checksum
+          with zipfile.ZipFile("player.zip") as z:
+              assert z.testzip() is None
+              assert "千界牌/千界牌.exe" in z.namelist()
+              root = "千界牌/游戏资源/"
+              lines = z.read(root+"player.txt").decode().splitlines()
+              assert lines[0] == version+" "+sha
+              for line in lines[1:]:
+                  digest, path = line.split("  ",1)
+                  assert hashlib.sha256(z.read(root+path)).hexdigest() == digest
+          with open(os.environ["GITHUB_ENV"],"a") as env:
+              print("TAG=v"+version+"-"+sha[:8],file=env)
+          PY
+          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+          current=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name] | max // ""')
+          if [[ "$TAG" > "$current" ]]; then
+            gh release create "$TAG" player.zip latest.txt --target main --latest \
+              --title "千界牌 Windows $TAG" --notes "下载 player.zip，完整解压后双击千界牌.exe。已有联网版的玩家重启游戏即可更新。"
+          fi
+      - name: Remove temporary build branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^build-[0-9]+-[0-9]+$ ]]
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
