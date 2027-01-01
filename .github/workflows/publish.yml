@@ -21,6 +21,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           python3 - <<'PY'
           import hashlib, os, pathlib, re, zipfile
           meta = pathlib.Path("latest.txt").read_text()
@@ -36,14 +37,15 @@ jobs:
               for line in lines[1:]:
                   digest, path = line.split("  ",1)
                   assert hashlib.sha256(z.read(root+path)).hexdigest() == digest
-          with open(os.environ["GITHUB_ENV"],"a") as env:
-              print("TAG=v"+version+"-"+sha[:8],file=env)
           PY
+          TAG=$(awk 'NR==1{print "v"$1"-"substr($2,1,8)}' latest.txt)
+          [[ "$TAG" =~ ^v[0-9]{14}-[a-f0-9]{8}$ ]]
           if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
           current=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.draft == false and .prerelease == false) | .tag_name] | max // ""')
           if [[ "$TAG" > "$current" ]]; then
             gh release create "$TAG" player.zip latest.txt --target main --latest \
               --title "千界牌 Windows $TAG" --notes "下载 player.zip，完整解压后双击千界牌.exe。已有联网版的玩家重启游戏即可更新。"
+            gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fx player.zip
           fi
       - name: Remove temporary build branch
         env:
